@@ -66,7 +66,12 @@ func (cl *client) do(kind, key, val string) checker.Op {
 
 // RunWorkload runs `clients` concurrent clients over `keys` keys until ctx ends
 // and returns the complete operation history. Put values are globally unique.
-func RunWorkload(ctx context.Context, c *Cluster, clients, keys int, seed int64, t0 time.Time) []checker.Op {
+// If onOp is non-nil, it is called after each completed operation.
+func RunWorkload(ctx context.Context, c *Cluster, clients, keys int, seed int64, t0 time.Time, onOp ...func(checker.Op)) []checker.Op {
+	var cb func(checker.Op)
+	if len(onOp) > 0 {
+		cb = onOp[0]
+	}
 	var (
 		mu  sync.Mutex
 		all []checker.Op
@@ -80,14 +85,19 @@ func RunWorkload(ctx context.Context, c *Cluster, clients, keys int, seed int64,
 			var mine []checker.Op
 			for ctx.Err() == nil {
 				key, r := fmt.Sprintf("k%d", cl.rng.Intn(keys)), cl.rng.Intn(100)
+				var op checker.Op
 				switch {
 				case r < 45:
-					mine = append(mine, cl.do("get", key, ""))
+					op = cl.do("get", key, "")
 				case r < 92:
-					mine = append(mine, cl.do("put", key, fmt.Sprintf("c%d-%d", i, cl.seq+1)))
+					op = cl.do("put", key, fmt.Sprintf("c%d-%d", i, cl.seq+1))
 				default:
-					mine = append(mine, cl.do("delete", key, ""))
+					op = cl.do("delete", key, "")
 				}
+				if cb != nil {
+					cb(op)
+				}
+				mine = append(mine, op)
 			}
 			mu.Lock()
 			all = append(all, mine...)
@@ -111,4 +121,36 @@ func FinalReads(c *Cluster, keys int, clientID int, seed int64, t0 time.Time) []
 		ops = append(ops, cl.do("get", fmt.Sprintf("k%d", k), ""))
 	}
 	return ops
+}
+
+// Probe executes a single client operation via the cluster (following leader redirects)
+// and returns the HTTP status code, served-by node ID, latency, and response body.
+func Probe(c *Cluster, method, key, val string) (status int, nodeID string, latency time.Duration, body string, err error) {
+	hc := &http.Client{Timeout: 2 * time.Second}
+	start := time.Now()
+	target := 0
+	if l, ok := c.Leader(); ok {
+		target = l
+	}
+	for attempt := 0; attempt < c.N*2; attempt++ {
+		req, rerr := http.NewRequest(method, "http://"+c.HTTP(target)+"/kv/"+key, strings.NewReader(val))
+		if rerr != nil {
+			return 0, "", 0, "", rerr
+		}
+		resp, derr := hc.Do(req)
+		if derr == nil {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if resp.StatusCode == 503 {
+				if l, e := strconv.Atoi(strings.TrimPrefix(resp.Header.Get("X-Leader"), "n")); e == nil && l >= 0 && l < c.N && l != target {
+					target = l
+					continue
+				}
+			}
+			return resp.StatusCode, c.ID(target), time.Since(start), strings.TrimSpace(string(b)), nil
+		}
+		err = derr
+		target = (target + 1) % c.N
+	}
+	return 0, "", time.Since(start), "", err
 }

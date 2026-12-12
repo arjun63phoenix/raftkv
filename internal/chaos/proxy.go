@@ -32,6 +32,8 @@ func NewLink(listen, target string) (*Link, error) {
 
 func (l *Link) Close()                   { l.ln.Close(); l.Block(true) }
 func (l *Link) SetDelay(d time.Duration) { l.delay.Store(int64(d)) }
+func (l *Link) Blocked() bool            { return l.blocked.Load() }
+func (l *Link) Delay() time.Duration     { return time.Duration(l.delay.Load()) }
 func (l *Link) track(cs ...net.Conn) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -18,11 +18,13 @@ import (
 // Cluster is N kvnode processes. Raft traffic from node i to node j goes through
 // links[i][j], so faults can be injected per direction; client traffic is direct.
 type Cluster struct {
-	N     int
-	Bin   string
-	Dir   string
-	Base  int
-	Stale bool
+	N             int
+	Bin           string
+	Dir           string
+	Base          int
+	Stale         bool
+	SnapshotEvery int
+	LogReads      bool
 
 	links [][]*Link
 	mu    sync.Mutex
@@ -79,7 +81,9 @@ func (c *Cluster) StartNode(i int) error {
 		}
 	}
 	args := []string{"-id", c.ID(i), "-http", c.HTTP(i), "-raft", c.raftAddr(i),
-		"-peers", strings.Join(peers, ","), "-data", filepath.Join(c.Dir, c.ID(i))}
+		"-peers", strings.Join(peers, ","), "-data", filepath.Join(c.Dir, c.ID(i)),
+		"-snapshot-every", fmt.Sprintf("%d", c.SnapshotEvery),
+		fmt.Sprintf("-read-index=%v", !c.LogReads)}
 	if c.Stale {
 		args = append(args, "-stale-reads")
 	}
@@ -104,7 +108,11 @@ func (c *Cluster) StartNode(i int) error {
 // KillNode sends SIGKILL: no flushing, no goodbye, like a power cut.
 func (c *Cluster) KillNode(i int) {
 	c.mu.Lock()
-	p, d := c.procs[i], c.done[i]
+	var p *exec.Cmd
+	var d chan struct{}
+	if i >= 0 && i < len(c.procs) {
+		p, d = c.procs[i], c.done[i]
+	}
 	c.mu.Unlock()
 	if p != nil && p.Process != nil {
 		p.Process.Kill()
@@ -114,13 +122,19 @@ func (c *Cluster) KillNode(i int) {
 
 func (c *Cluster) Alive(i int) bool {
 	c.mu.Lock()
-	d := c.done[i]
+	var d chan struct{}
+	if i >= 0 && i < len(c.done) {
+		d = c.done[i]
+	}
 	c.mu.Unlock()
+	if d == nil {
+		return false
+	}
 	select {
 	case <-d:
 		return false
 	default:
-		return d != nil
+		return true
 	}
 }
 
@@ -218,7 +232,31 @@ func (c *Cluster) Line() string {
 			parts = append(parts, c.ID(i)+":DOWN")
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("%s:%s t%d c%d/%d", s.ID, s.Role[:1], s.Term, s.Commit, s.LastIndex))
+		parts = append(parts, fmt.Sprintf("%s:%s t%d c%d/%d s%d", s.ID, s.Role[:1], s.Term, s.Commit, s.LastIndex, s.SnapIndex))
 	}
 	return strings.Join(parts, "  ")
+}
+
+type LinkState struct {
+	From    int   `json:"from"`
+	To      int   `json:"to"`
+	Blocked bool  `json:"blocked"`
+	DelayMs int64 `json:"delay_ms"`
+}
+
+func (c *Cluster) LinkStates() []LinkState {
+	var out []LinkState
+	for i := range c.links {
+		for j, l := range c.links[i] {
+			if l != nil {
+				out = append(out, LinkState{
+					From:    i,
+					To:      j,
+					Blocked: l.Blocked(),
+					DelayMs: l.Delay().Milliseconds(),
+				})
+			}
+		}
+	}
+	return out
 }

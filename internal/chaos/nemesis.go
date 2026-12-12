@@ -53,7 +53,7 @@ func Nemesis(ctx context.Context, c *Cluster, kinds []string, rng *rand.Rand, lo
 			logf("HEAL  partition")
 			c.Heal()
 		case "delay":
-			d := between(rng, 50*time.Millisecond, 250*time.Millisecond)
+			d := between(rng, 50*time.Millisecond, 250*time.Millisecond).Round(time.Millisecond)
 			logf("FAULT delay %v per hop on all links", d)
 			c.SetDelay(d)
 			sleep(ctx, 3*time.Second)

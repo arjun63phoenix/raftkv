@@ -2,6 +2,7 @@ package raft
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 
 type tnode struct {
 	id, addr, dir string
+	snapEvery     int
 	n             *Node
 	srv           *http.Server
 	mu            sync.Mutex
@@ -30,14 +32,35 @@ func (t *tnode) start(tb testing.TB, peers map[string]string) {
 	t.mu.Lock()
 	t.got = nil
 	t.mu.Unlock()
-	n, err := New(Config{ID: t.id, Peers: peers, Dir: t.dir, Apply: func(b []byte) any {
-		var v int
-		json.Unmarshal(b, &v)
-		t.mu.Lock()
-		t.got = append(t.got, v)
-		t.mu.Unlock()
-		return v
-	}})
+	n, err := New(Config{
+		ID:                t.id,
+		Peers:             peers,
+		Dir:               t.dir,
+		SnapshotThreshold: t.snapEvery,
+		Apply: func(b []byte) any {
+			var v int
+			json.Unmarshal(b, &v)
+			t.mu.Lock()
+			t.got = append(t.got, v)
+			t.mu.Unlock()
+			return v
+		},
+		Snapshot: func() ([]byte, error) {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			return json.Marshal(t.got)
+		},
+		Restore: func(b []byte) error {
+			var s []int
+			if err := json.Unmarshal(b, &s); err != nil {
+				return err
+			}
+			t.mu.Lock()
+			t.got = s
+			t.mu.Unlock()
+			return nil
+		},
+	})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -52,13 +75,17 @@ func (t *tnode) start(tb testing.TB, peers map[string]string) {
 
 func (t *tnode) stop() { t.n.Stop(); t.srv.Close(); t.up = false }
 
-func newCluster(tb testing.TB, size int) ([]*tnode, func(*tnode) map[string]string) {
+func newCluster(tb testing.TB, size int, snapEvery ...int) ([]*tnode, func(*tnode) map[string]string) {
+	se := 0
+	if len(snapEvery) > 0 {
+		se = snapEvery[0]
+	}
 	var ns []*tnode
 	for i := 0; i < size; i++ {
 		ln, _ := net.Listen("tcp", "127.0.0.1:0")
 		addr := ln.Addr().String()
 		ln.Close()
-		ns = append(ns, &tnode{id: string(rune('a' + i)), addr: addr, dir: tb.TempDir()})
+		ns = append(ns, &tnode{id: string(rune('a' + i)), addr: addr, dir: tb.TempDir(), snapEvery: se})
 	}
 	peersOf := func(me *tnode) map[string]string {
 		m := map[string]string{}
@@ -159,4 +186,93 @@ func TestReplicationFailoverAndRestart(t *testing.T) {
 	// The crashed leader restarts from its WAL and catches up without losing or reordering anything.
 	old.start(t, peersOf(old))
 	waitFor(t, "restarted node catch-up", func() bool { return reflect.DeepEqual(old.applied(), seq(1, 20)) })
+}
+
+func TestReadIndex(t *testing.T) {
+	ns, _ := newCluster(t, 3)
+	propose(t, ns, 1)
+	propose(t, ns, 2)
+
+	var leader, follower *tnode
+	waitFor(t, "leader and follower", func() bool {
+		leader, follower = nil, nil
+		for _, n := range ns {
+			if n.n.Status().Role == "leader" {
+				leader = n
+			} else {
+				follower = n
+			}
+		}
+		return leader != nil && follower != nil
+	})
+
+	beforeLast := leader.n.Status().LastIndex
+	for i := 0; i < 5; i++ {
+		if err := leader.n.ReadIndex(2 * time.Second); err != nil {
+			t.Fatalf("ReadIndex on leader failed: %v", err)
+		}
+	}
+	st := leader.n.Status()
+	if st.LastIndex != beforeLast {
+		t.Fatalf("ReadIndex wrote to log: LastIndex grew from %d to %d", beforeLast, st.LastIndex)
+	}
+	if st.ReadIndexOps < 5 {
+		t.Fatalf("expected ReadIndexOps >= 5, got %d", st.ReadIndexOps)
+	}
+	var nl *NotLeaderError
+	if err := follower.n.ReadIndex(time.Second); !errors.As(err, &nl) {
+		t.Fatalf("ReadIndex on follower: got %v, want *NotLeaderError", err)
+	}
+}
+
+func TestSnapshotAndInstallSnapshot(t *testing.T) {
+	ns, peersOf := newCluster(t, 3, 5)
+	for i := 1; i <= 5; i++ {
+		propose(t, ns, i)
+	}
+	for _, n := range ns {
+		n := n
+		waitFor(t, "initial 5", func() bool { return reflect.DeepEqual(n.applied(), seq(1, 5)) })
+	}
+
+	// Stop one follower while the majority advances and compacts its log past entry 5.
+	var lag *tnode
+	for _, n := range ns {
+		if n.n.Status().Role != "leader" {
+			lag = n
+			break
+		}
+	}
+	lag.stop()
+
+	var rest []*tnode
+	for _, n := range ns {
+		if n != lag {
+			rest = append(rest, n)
+		}
+	}
+	for i := 6; i <= 20; i++ {
+		propose(t, rest, i)
+	}
+	for _, n := range rest {
+		n := n
+		waitFor(t, "rest compacted", func() bool {
+			st := n.n.Status()
+			return reflect.DeepEqual(n.applied(), seq(1, 20)) && st.SnapIndex >= 15 && st.LogLen <= 10
+		})
+	}
+
+	// Restart lagging follower: leader has compacted entries 6..15, so it must ship a snapshot.
+	lag.start(t, peersOf(lag))
+	waitFor(t, "lagging follower caught up via InstallSnapshot", func() bool {
+		st := lag.n.Status()
+		return reflect.DeepEqual(lag.applied(), seq(1, 20)) && st.SnapIndex >= 15
+	})
+
+	// Restart an active node from disk (snapshot + WAL tail) and verify state survives.
+	rest[0].stop()
+	rest[0].start(t, peersOf(rest[0]))
+	waitFor(t, "restarted node restores snapshot + WAL", func() bool {
+		return reflect.DeepEqual(rest[0].applied(), seq(1, 20))
+	})
 }
