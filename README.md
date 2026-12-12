@@ -128,8 +128,5 @@ internal/raft   consensus + WAL        internal/kv     state machine + HTTP API
 internal/checker  linearizability      internal/chaos  cluster, proxy, nemesis, workload
 ```
 
-## Resume bullet
-
-> Built a Raft-replicated key-value store in Go from scratch (leader election, log replication, fsynced WAL, exactly-once client semantics) and a Jepsen-style chaos harness
-> (SIGKILLs, network partitions, latency injection via per-link TCP proxies) that verified linearizability of 30k+ operations per run with a custom Wing–Gong checker;
+ per-link TCP proxies) that verified linearizability of 30k+ operations per run with a custom Wing–Gong checker;
 > the checker also detects a seeded stale-read bug.
