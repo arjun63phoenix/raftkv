@@ -6,7 +6,7 @@ SIGKILLs nodes, partitions and delays the network, and then *checks* from the re
 write was lost or reordered (linearizability).
 
 * **Zero dependencies.** Raft, the write-ahead log, the fault-injecting network proxy and the linearizability checker are all
-  standard-library Go (~1.7k lines, ~0.3k of tests).
+  standard-library Go (~1.7k lines, ~0.3k of tests)
 * **Runs on a laptop.** 3–5 nodes are plain local processes; a 30 s chaos run uses a few tens of MB of RAM.
 
 ```
