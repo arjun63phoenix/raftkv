@@ -129,4 +129,3 @@ internal/checker  linearizability      internal/chaos  cluster, proxy, nemesis, 
 ```
 
  per-link TCP proxies) that verified linearizability of 30k+ operations per run with a custom Wing–Gong checker;
-> the checker also detects a seeded stale-read bug.
