@@ -1,3 +1,4 @@
+![ci](https://github.com/arjun63phoenix/raftkv/actions/workflows/ci.yml/badge.svg)
 # raftkv — a Raft key-value store with a Jepsen-style chaos tester
 
 A small replicated key-value database written from scratch in Go, **plus a harness that tries to break it**: it
