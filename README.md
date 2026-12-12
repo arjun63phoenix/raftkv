@@ -2,7 +2,7 @@
 # raftkv — a Raft key-value store with a Jepsen-style chaos tester
 
 A small replicated key-value database written from scratch in Go, **plus a harness that tries to break it**: it
-SIGKILLs nodes, partitions and delays the network, and then *proves* from the recorded history that no acknowledged
+SIGKILLs nodes, partitions and delays the network, and then *checks* from the recorded history that no acknowledged
 write was lost or reordered (linearizability).
 
 * **Zero dependencies.** Raft, the write-ahead log, the fault-injecting network proxy and the linearizability checker are all
