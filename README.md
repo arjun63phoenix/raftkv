@@ -4,7 +4,7 @@
 **[Live project site & interactive Raft lab →](https://arjun63phoenix.github.io/raftkv/)**
 
 A small replicated key-value database written from scratch in Go, **plus a harness that tries to break it**: it
-SIGKILLs nodes, partitions and delays the network, and then *proves* from the recorded history that no acknowledged
+SIGKILLs nodes, partitions and delays the network, and then *checks* from the recorded history that no acknowledged
 write was lost or reordered (linearizability).
 
 * **Zero dependencies.** Raft, the write-ahead log, snapshots, the fault-injecting network proxy, the linearizability checker, and the embedded web dashboards are all standard-library Go.
@@ -144,9 +144,3 @@ internal/guard  same-origin middleware docs/            GitHub Pages project sit
 internal/raft   consensus + WAL        internal/kv     state machine + HTTP API
 internal/checker  linearizability      internal/chaos  cluster, proxy, nemesis, workload
 ```
-
-## Resume bullet
-
-> Built a Raft-replicated key-value store in Go from scratch (leader election, log replication, fsynced WAL, exactly-once client semantics) and a Jepsen-style chaos harness
-> (SIGKILLs, network partitions, latency injection via per-link TCP proxies) that verified linearizability of 180k+ operations across 7 fault-injected runs with a custom Wing–Gong checker;
-> the checker also detects a seeded stale-read bug.
